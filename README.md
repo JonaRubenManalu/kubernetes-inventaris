@@ -1,87 +1,44 @@
-# Kubernetes Inventaris - EC2, Minikube, dan HTTPS
+# Kubernetes Inventaris — perbaikan deployment
 
-Repository ini berisi manifest Kubernetes untuk aplikasi Inventaris Barang (Node.js/Express + MySQL) dan User Data untuk menyiapkan EC2 secara otomatis.
+Paket ini disusun untuk melanjutkan EC2 yang saat ini sudah memiliki Docker, kubectl, Minikube, dan Helm, serta menyediakan User Data yang sudah diperbaiki untuk provisioning EC2 baru.
 
-## Isi repository
+## Perhatian penting dari pemeriksaan repository
 
-```text
-kubernetes-inventaris/
-├── README.md
-├── userdata/
-│   └── user-data.sh
-└── k8s/
-    ├── 00-namespace.yaml
-    ├── 10-database.yaml
-    ├── 20-application.yaml
-    └── tls/
-        ├── 30-issuer-staging.yaml
-        ├── 31-ingress-staging.yaml
-        ├── 40-issuer-production.yaml
-        └── 41-ingress-production.yaml
-```
+Repository `JonaRubenManalu/kubernetes-inventaris` yang diperiksa saat ini hanya menampilkan `README.md` dan `deployment.yaml`. `deployment.yaml` lama menaruh kredensial dalam `Secret` plaintext, memakai Issuer namespaced, dan resource tidak konsisten namespace/nama dengan script awal. Jangan jalankan manifest lama bersamaan dengan paket ini.
 
-## Konfigurasi aplikasi yang digunakan
+Aplikasi yang dipakai tetap image `rphlfelio/inventaris-app:2.0.0`, port 3000, DB `cloud-db`, DB user `cloud`, berdasarkan deployment.yaml yang saat ini ada di repository. SQL tabel barang mengikuti definisi yang ada pada file tersebut.
 
-Manifest mengikuti repository aplikasi sumber:
+## File
 
-- Image: `rphlfelio/inventaris-app:2.0.0` (pastikan tag ini benar-benar sudah tersedia di Docker Hub).
-- Port aplikasi: `3000`.
-- Database: `inventaris_db`.
-- User database: `inventaris_app`.
-- Password aplikasi dibaca dari `DB_PASSWORD_FILE`.
-- Health endpoint: `/api/health`.
-- Skema tabel `barang` disalin dari `sql/init.sql` pada repository aplikasi.
+- `scripts/deploy-current-ec2.sh`: jalankan pada EC2 yang sekarang. Memasang ingress, port forwarding, membuat Secret secara interaktif, deploy MySQL dan aplikasi, memasang cert-manager, memvalidasi DNS, lalu meminta sertifikat staging dan production.
+- `k8s/`: manifest Kubernetes yang konsisten memakai namespace `inventaris`.
+- `userdata/user-data-al2023.sh`: contoh User Data provisioning EC2 baru. Tidak memuat password.
 
-## Sebelum mengunggah ke GitHub
+## Cara menggunakan pada EC2 sekarang
 
-1. Ganti isi `userdata/user-data.sh` hanya jika kamu perlu mengubah repository atau versi image.
-2. Jangan masukkan password asli ke repository.
-3. File User Data berisi placeholder password. Isi password yang kuat hanya pada salinan lokal saat akan membuat EC2, atau gunakan AWS Systems Manager Parameter Store/Secrets Manager.
-4. Jangan commit salinan User Data yang sudah diisi password.
-5. Jika sebelumnya password `cloud-pass` pernah dipublikasikan, rotasi/ganti password tersebut.
+1. Upload isi folder paket ini ke repository GitHub `kubernetes-inventaris` (gantikan deployment.yaml lama dengan file YAML di folder `k8s`, serta tambahkan folder `scripts`).
+2. SSH ke EC2 dan jalankan:
 
-## Membuat EC2
+   ```bash
+   sudo dnf install -y git wget socat conntrack-tools iptables
+   sudo rm -rf /opt/kubernetes-inventaris
+   sudo git clone https://github.com/JonaRubenManalu/kubernetes-inventaris.git /opt/kubernetes-inventaris
+   sudo chmod +x /opt/kubernetes-inventaris/scripts/deploy-current-ec2.sh
+   sudo /opt/kubernetes-inventaris/scripts/deploy-current-ec2.sh
+   ```
 
-1. Gunakan Amazon Linux 2023.
-2. Disarankan minimal 2 vCPU, RAM 4 GiB, dan disk 20 GiB.
-3. Security Group: TCP 22 hanya dari IP admin; TCP 80 dan 443 dari internet.
-4. Kaitkan Elastic IP.
-5. Pastikan A record `jona.fti.ukdw.ac.id` mengarah ke Elastic IP EC2.
-6. Pada Advanced details → User data, masukkan isi `userdata/user-data.sh` yang sudah disalin dan diisi password.
-7. Tunggu proses otomatisasi. Log tersedia di `/var/log/inventaris-user-data.log`.
+3. Saat diminta, masukkan MySQL root password, password user aplikasi, dan CP_SALT. Nilai disimpan root-only di `/root/inventaris/secrets.env` agar dapat menjalankan ulang script tanpa mengetik ulang.
+4. Pastikan DNS A record `jona.fti.ukdw.ac.id` menunjuk ke Elastic IP `34.194.43.242`, serta inbound TCP 80 dan 443 terbuka.
+5. Lihat log:
 
-## Pemeriksaan
-
-```bash
-kubectl get nodes
-kubectl get pods -n inventaris
-kubectl get svc -n inventaris
-kubectl get ingress -n inventaris
-kubectl get certificates -n inventaris
-kubectl get challenges -n inventaris
-```
-
-Jika sertifikat staging berhasil dan Ingress production sudah diterapkan, periksa:
-
-```bash
-kubectl describe certificate inventaris-tls -n inventaris
-```
-
-## Jika DNS belum siap
-
-User Data memasang aplikasi dan issuer staging terlebih dahulu. Jika DNS belum mengarah ke IP EC2, proses berhenti sebelum meminta sertifikat production. Setelah DNS diperbaiki, jalankan:
-
-```bash
-cd /opt/kubernetes-inventaris
-kubectl apply -f k8s/tls/40-issuer-production.yaml
-kubectl apply -f k8s/tls/41-ingress-production.yaml
-kubectl get certificate -n inventaris -w
-```
+   ```bash
+   sudo tail -n 100 /var/log/inventaris-deploy.log
+   ```
 
 ## Catatan
 
-- MySQL dibuat satu replika dengan PersistentVolumeClaim. Ini menyimpan data saat Pod diganti, tetapi bukan high availability.
-- SQL inisialisasi MySQL hanya dijalankan saat volume data masih kosong.
-- Mengganti Kubernetes Secret tidak otomatis mengubah password user pada database yang sudah terinisialisasi.
-- Sertifikat Let's Encrypt production memerlukan DNS publik yang benar dan HTTP port 80 yang dapat diakses dari internet.
-- Minikube pada satu EC2 ditujukan untuk demonstrasi/tugas, bukan cluster produksi high availability.
+- User Data EC2 hanya berjalan otomatis saat first boot. Mengedit User Data pada instance yang sudah berjalan tidak menjalankannya kembali.
+- EC2 t3.medium memiliki memori terbatas. Script menggunakan Minikube 2300 MiB untuk memberi ruang bagi OS dan workload.
+- Sertifikat production hanya diminta jika sertifikat staging sudah Ready. Jika DNS atau HTTP-01 gagal, script berhenti dan menampilkan log/status.
+- Jangan commit password, `.env`, atau `secrets.env` ke GitHub. Secret Kubernetes dibuat langsung di cluster.
+- Validasi image Docker dan kecocokan `CP_SALT` tetap perlu dipastikan dengan Docker Hub dan konfigurasi aplikasi sumber.

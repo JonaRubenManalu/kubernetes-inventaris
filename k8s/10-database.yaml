@@ -1,13 +1,23 @@
 apiVersion: v1
+kind: Secret
+metadata:
+  name: inventaris-db-secret
+  namespace: inventaris
+type: Opaque
+stringData:
+  mysql-root-password: "REPLACE_BY_SCRIPT"
+  db-password: "REPLACE_BY_SCRIPT"
+  cp-salt: "REPLACE_BY_SCRIPT"
+---
+apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: inventaris-schema
+  name: inventaris-db-init
   namespace: inventaris
 data:
-  01-schema.sql: |
-    CREATE DATABASE IF NOT EXISTS inventaris_db
-      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-    USE inventaris_db;
+  01-init.sql: |
+    CREATE DATABASE IF NOT EXISTS `cloud-db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    USE `cloud-db`;
     CREATE TABLE IF NOT EXISTS barang (
       id INT AUTO_INCREMENT PRIMARY KEY,
       kode_barang VARCHAR(30) NOT NULL UNIQUE,
@@ -21,12 +31,23 @@ data:
       CONSTRAINT chk_stok CHECK (jumlah_stok >= 0),
       CONSTRAINT chk_harga CHECK (harga >= 0)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-    INSERT INTO barang (kode_barang, nama_barang, kategori, jumlah_stok, harga, lokasi_penyimpanan) VALUES
-    ('BRG-001', 'Kertas A4 80gsm (rim)', 'ATK', 120, 52000, 'Rak A1'),
-    ('BRG-002', 'Pulpen Hitam 0.5mm', 'ATK', 300, 3500, 'Rak A2'),
-    ('BRG-003', 'Mouse Wireless', 'Elektronik', 25, 95000, 'Rak B1'),
-    ('BRG-004', 'Kabel HDMI 2m', 'Elektronik', 40, 65000, 'Rak B2'),
-    ('BRG-005', 'Kursi Kantor', 'Furnitur', 8, 750000, 'Gudang Belakang');
+    INSERT INTO barang (kode_barang,nama_barang,kategori,jumlah_stok,harga,lokasi_penyimpanan) VALUES
+    ('BRG-001','Kertas A4 80gsm (rim)','ATK',120,52000,'Rak A1'),
+    ('BRG-002','Pulpen Hitam 0.5mm','ATK',300,3500,'Rak A2'),
+    ('BRG-003','Mouse Wireless','Elektronik',25,95000,'Rak B1'),
+    ('BRG-004','Kabel HDMI 2m','Elektronik',40,65000,'Rak B2'),
+    ('BRG-005','Kursi Kantor','Furnitur',8,750000,'Gudang Belakang')
+    ON DUPLICATE KEY UPDATE nama_barang=VALUES(nama_barang);
+  02-create-user.sh: |
+    #!/bin/bash
+    set -e
+    APP_PASSWORD="$(cat /run/secrets/db-password)"
+    mysql --protocol=socket -uroot -p"$(cat /run/secrets/mysql-root-password)" <<EOSQL
+    CREATE USER IF NOT EXISTS 'cloud'@'%' IDENTIFIED BY '${APP_PASSWORD}';
+    ALTER USER 'cloud'@'%' IDENTIFIED BY '${APP_PASSWORD}';
+    GRANT SELECT, INSERT, UPDATE, DELETE ON \`cloud-db\`.* TO 'cloud'@'%';
+    FLUSH PRIVILEGES;
+    EOSQL
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -59,39 +80,45 @@ spec:
       containers:
         - name: mysql
           image: mysql:8.4
-          imagePullPolicy: IfNotPresent
           ports:
             - name: mysql
               containerPort: 3306
           env:
             - name: MYSQL_ROOT_PASSWORD_FILE
-              value: /run/mysql-secrets/root-password
-            - name: MYSQL_DATABASE
-              value: inventaris_db
-            - name: MYSQL_USER
-              value: inventaris_app
-            - name: MYSQL_PASSWORD_FILE
-              value: /run/mysql-secrets/app-password
+              value: /run/secrets/mysql-root-password
+            - name: DB_PASSWORD_FILE
+              value: /run/secrets/db-password
+            - name: DB_USER
+              value: cloud
+            - name: DB_NAME
+              value: cloud-db
           volumeMounts:
             - name: mysql-data
               mountPath: /var/lib/mysql
-            - name: schema
-              mountPath: /docker-entrypoint-initdb.d/01-schema.sql
-              subPath: 01-schema.sql
+            - name: db-init
+              mountPath: /docker-entrypoint-initdb.d/01-init.sql
+              subPath: 01-init.sql
               readOnly: true
-            - name: mysql-secret
-              mountPath: /run/mysql-secrets
+            - name: db-init
+              mountPath: /docker-entrypoint-initdb.d/02-create-user.sh
+              subPath: 02-create-user.sh
               readOnly: true
-          startupProbe:
-            exec:
-              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$(cat /run/mysql-secrets/root-password)\" --silent"]
-            failureThreshold: 30
-            periodSeconds: 10
+            - name: db-secret
+              mountPath: /run/secrets
+              readOnly: true
           readinessProbe:
             exec:
-              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$(cat /run/mysql-secrets/root-password)\" --silent"]
+              command:
+                - sh
+                - -c
+                - mysqladmin ping -h 127.0.0.1 -uroot -p"$(cat /run/secrets/mysql-root-password)" --silent
+            initialDelaySeconds: 25
             periodSeconds: 10
-            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 3306
+            initialDelaySeconds: 60
+            periodSeconds: 20
           resources:
             requests:
               cpu: 200m
@@ -103,18 +130,13 @@ spec:
         - name: mysql-data
           persistentVolumeClaim:
             claimName: inventaris-mysql-data
-        - name: schema
+        - name: db-init
           configMap:
-            name: inventaris-schema
-        - name: mysql-secret
+            name: inventaris-db-init
+            defaultMode: 0755
+        - name: db-secret
           secret:
             secretName: inventaris-db-secret
-            defaultMode: 0400
-            items:
-              - key: mysql-root-password
-                path: root-password
-              - key: db-password
-                path: app-password
 ---
 apiVersion: v1
 kind: Service

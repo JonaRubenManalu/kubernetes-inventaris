@@ -1,16 +1,16 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: inventaris-route
+  name: inventaris-ingress
   namespace: inventaris
   annotations:
-    cert-manager.io/cluster-issuer: inventaris-acme-production
+    cert-manager.io/cluster-issuer: inventaris-acme-staging
 spec:
   ingressClassName: nginx
   tls:
     - hosts:
         - jona.fti.ukdw.ac.id
-      secretName: inventaris-tls
+      secretName: inventaris-staging-tls
   rules:
     - host: jona.fti.ukdw.ac.id
       http:
@@ -19,6 +19,6 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: inventaris-web
+                name: inventaris-service
                 port:
                   number: 80

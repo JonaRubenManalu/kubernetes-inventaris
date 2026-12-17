@@ -1,4 +1,4 @@
-# Kubernetes Inventaris — perbaikan deployment
+# Kubernetes Inventaris 
 
 Paket ini disusun untuk melanjutkan EC2 yang saat ini sudah memiliki Docker, kubectl, Minikube, dan Helm, serta menyediakan User Data yang sudah diperbaiki untuk provisioning EC2 baru.
 

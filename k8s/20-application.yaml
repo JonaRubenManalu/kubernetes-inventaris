@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventaris-web
+  namespace: inventaris
+  labels:
+    app: inventaris-web
+spec:
+  replicas: 2
+  revisionHistoryLimit: 4
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: inventaris-web
+  template:
+    metadata:
+      labels:
+        app: inventaris-web
+    spec:
+      initContainers:
+        - name: wait-for-mysql
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z inventaris-mysql.inventaris.svc.cluster.local 3306; do echo 'Menunggu MySQL siap'; sleep 3; done
+      containers:
+        - name: inventaris
+          image: rphlfelio/inventaris-app:2.0.0
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3000"
+            - name: DB_HOST
+              value: inventaris-mysql
+            - name: DB_PORT
+              value: "3306"
+            - name: DB_NAME
+              value: inventaris_db
+            - name: DB_USER
+              value: inventaris_app
+            - name: DB_PASSWORD_FILE
+              value: /var/run/inventaris-secret/db-password
+          volumeMounts:
+            - name: database-credential
+              mountPath: /var/run/inventaris-secret
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 4
+            failureThreshold: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 25
+            periodSeconds: 20
+            timeoutSeconds: 4
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+      volumes:
+        - name: database-credential
+          secret:
+            secretName: inventaris-db-secret
+            items:
+              - key: db-password
+                path: db-password
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventaris-web
+  namespace: inventaris
+spec:
+  type: ClusterIP
+  selector:
+    app: inventaris-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 3000
